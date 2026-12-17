@@ -2,7 +2,9 @@
 SABİS (Sakarya Üniversitesi OBS) ders duyurusu / ödev scraper'ı.
 
 Ne yapar?
-  1. .env dosyasından SABIS_KULLANICI ve SABIS_SIFRE okur, SABİS'e giriş yapar.
+  1. SABİS'e giriş yapar. Giriş CAPTCHA'lı olduğu için normal Chrome/Edge (otomasyonsuz) açılır,
+     girişi sen yaparsın; OBS açılınca çerezler alınır ve .sabis_oturum.json'a kaydedilir.
+     Oturum geçerli olduğu sürece sonraki çalışmalar tarayıcı açmaz.
   2. "Seçilen Dersler" (/Ders) sayfasındaki tüm dersleri bulur.
   3. Her ders için: ders bilgileri, Duyurular, Ödevler (+ ödev detayı) ve Sınavlar sekmelerini çeker.
   4. lectures/<KOD>-<ders-adi>.md dosyalarını oluşturur / günceller.
@@ -25,6 +27,8 @@ import json
 import os
 import random
 import re
+import socket
+import subprocess
 import sys
 import time
 import unicodedata
@@ -42,6 +46,9 @@ OBS = "https://obs.sabis.sakarya.edu.tr"
 ROOT = Path(__file__).resolve().parent.parent
 LECTURES = ROOT / "lectures"
 DATA_DIR = LECTURES / ".data"
+OTURUM_DOSYASI = ROOT / ".sabis_oturum.json"   # tarayıcı girişinden sonra çerezler (git-ignore)
+GIRIS_BEKLEME_DK = 5
+CHROME_PROFIL = ROOT / ".sabis_chrome"           # giriş için ayrı tarayıcı profili (git-ignore)
 
 NOT_BASLA = "<!-- NOTLAR:BASLA -->"
 NOT_BITIR = "<!-- NOTLAR:BITIR -->"
@@ -181,6 +188,19 @@ class Ders:
 
 # --------------------------------------------------------------------------- oturum / giriş
 
+def _tarayici_yolu() -> str | None:
+    adaylar = [
+        os.path.expandvars(r"%ProgramFiles%\Google\Chrome\Application\chrome.exe"),
+        os.path.expandvars(r"%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe"),
+        os.path.expandvars(r"%LocalAppData%\Google\Chrome\Application\chrome.exe"),
+        os.path.expandvars(r"%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe"),
+        os.path.expandvars(r"%ProgramFiles%\Microsoft\Edge\Application\msedge.exe"),
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        "/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser",
+    ]
+    return next((a for a in adaylar if os.path.isfile(a)), None)
+
+
 class Sabis:
     def __init__(self) -> None:
         self.s = requests.Session()
@@ -188,68 +208,141 @@ class Sabis:
             "User-Agent": UA,
             "Accept-Language": "tr-TR,tr;q=0.9,en;q=0.8",
         })
+        self._token = ""
 
-    @staticmethod
-    def _form_verisi(form) -> dict:
-        data = {}
-        for inp in form.find_all("input"):
-            name = inp.get("name")
-            if not name:
+    # ------------------------------------------------------------------ giriş
+    # Aralık 2026'dan itibaren SABİS girişi Keycloak (giris.sabis.sakarya.edu.tr) üzerinden ve
+    # Cloudflare Turnstile CAPTCHA'lı. Otomasyonlu tarayıcılar CAPTCHA'dan geçemiyor; bunu atlatmaya
+    # çalışmıyoruz. Bunun yerine normal Chrome/Edge açılır, girişi kullanıcı kendisi yapar, OBS açılınca
+    # sadece çerezler okunur ve .sabis_oturum.json'a kaydedilir. Oturum geçerli olduğu sürece sonraki
+    # çalışmalar tarayıcı açmadan devam eder.
+
+    def _ders_sayfasi_acik_mi(self) -> bool:
+        try:
+            r = self.s.get(OBS + "/Ders", timeout=30)
+        except requests.RequestException:
+            return False
+        if "giris.sabis.sakarya.edu.tr" in r.url:
+            return False
+        if "dersDetay(" in r.text or "Seçilen Dersler" in r.text:
+            self._ders_html = r.text
+            self._token_al(r.text)
+            return True
+        return False
+
+    def _cerezleri_yukle(self, kayit: dict) -> None:
+        if kayit.get("ua"):
+            self.s.headers["User-Agent"] = kayit["ua"]
+        for c in kayit.get("cerezler", []):
+            self.s.cookies.set(c["name"], c["value"], domain=c.get("domain"), path=c.get("path") or "/")
+
+    def _kayitli_oturum(self) -> bool:
+        if not OTURUM_DOSYASI.exists():
+            return False
+        try:
+            kayit = json.loads(OTURUM_DOSYASI.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        self._cerezleri_yukle(kayit)
+        if self._ders_sayfasi_acik_mi():
+            return True
+        self.s.cookies.clear()
+        self.s.headers["User-Agent"] = UA
+        return False
+
+    def _tarayici_ile_giris(self, kullanici: str) -> None:
+        """Normal Chrome/Edge'i (otomasyon OLMADAN) ayrı bir profille açar; girişi kullanıcı yapar.
+
+        CAPTCHA sırasında sayfaya hiçbir otomasyon bağlanmaz. Kod sadece DevTools'un sekme listesinden
+        adresi izler; OBS açılınca çerezleri okur ve tarayıcıyı kapatır.
+        """
+        exe = _tarayici_yolu()
+        if exe is None:
+            raise RuntimeError("Chrome veya Edge bulunamadı.")
+        with socket.socket() as sk:
+            sk.bind(("127.0.0.1", 0))
+            port = sk.getsockname()[1]
+        CHROME_PROFIL.mkdir(exist_ok=True)
+        proc = subprocess.Popen([
+            exe, f"--remote-debugging-port={port}", f"--user-data-dir={CHROME_PROFIL}",
+            "--no-first-run", "--no-default-browser-check", "--new-window", OBS + "/",
+        ])
+        print("→ Tarayıcı açıldı. SABİS'e kendin giriş yap: kullanıcı adı + şifre, CAPTCHA, 'Giriş'.")
+        if kullanici:
+            print(f"  Kullanıcı adın: {kullanici}  (şifreyi Chrome bu profilde hatırlayabilir)")
+        print(f"  {GIRIS_BEKLEME_DK} dakika beklenir. OBS açılınca pencere kendiliğinden kapanır.")
+
+        devtools = f"http://127.0.0.1:{port}"
+        bitis = time.time() + GIRIS_BEKLEME_DK * 60
+        basla = time.time()
+        giris_goruldu = False
+        hazir = False
+        while time.time() < bitis:
+            time.sleep(2)
+            if proc.poll() is not None:
+                raise RuntimeError("Tarayıcı kapatıldı, giriş yapılmadı.")
+            try:
+                sekmeler = requests.get(devtools + "/json/list", timeout=5).json()
+            except (requests.RequestException, ValueError):
                 continue
-            if inp.get("type") == "checkbox":
-                continue
-            data.setdefault(name, inp.get("value", ""))
-        return data
+            adresler = [t.get("url", "") for t in sekmeler if t.get("type") == "page"]
+            if any("giris.sabis.sakarya.edu.tr" in u for u in adresler):
+                giris_goruldu = True
+            if any(u.startswith(OBS) and "signin-oidc" not in u for u in adresler) and (
+                    giris_goruldu or time.time() - basla > 10):
+                hazir = True
+                break
+        if not hazir:
+            proc.terminate()
+            raise RuntimeError("Giriş süresi doldu (OBS açılmadı). Tekrar çalıştır.")
+        time.sleep(3)  # OBS çerezlerinin yazılması için
 
-    def giris(self, kullanici: str, sifre: str) -> None:
-        print("→ SABİS giriş sayfası açılıyor...")
-        r = self.s.get(OBS + "/", timeout=30)
-        r.raise_for_status()
-        soup = BeautifulSoup(r.text, "html.parser")
-        form = soup.find("input", attrs={"name": "Username"})
-        form = form.find_parent("form") if form else None
-        if form is None:
-            if "dersDetay" in r.text or "Seçilen Dersler" in r.text:
-                print("  (zaten giriş yapılmış)")
-                return
-            raise RuntimeError("Giriş formu bulunamadı; SABİS sayfa yapısı değişmiş olabilir.")
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as p:
+            tarayici = p.chromium.connect_over_cdp(devtools)
+            cerezler = tarayici.contexts[0].cookies() if tarayici.contexts else []
+        try:
+            ua = requests.get(devtools + "/json/version", timeout=5).json().get("User-Agent", UA)
+        except (requests.RequestException, ValueError):
+            ua = UA
+        proc.terminate()
 
-        data = self._form_verisi(form)
-        data.update({"Username": kullanici, "Password": sifre, "button": "login", "RememberLogin": "false"})
-        action = urljoin(r.url, form.get("action") or r.url)
+        kayit = {
+            "ua": ua,
+            "kaydedildi": datetime.now().strftime("%Y-%m-%d %H:%M"),
+            "cerezler": [
+                {k: c.get(k) for k in ("name", "value", "domain", "path")}
+                for c in cerezler if "sakarya.edu.tr" in (c.get("domain") or "")
+            ],
+        }
+        self._cerezleri_yukle(kayit)
+        try:
+            OTURUM_DOSYASI.write_text(json.dumps(kayit, ensure_ascii=False, indent=1), encoding="utf-8")
+        except OSError as e:
+            print(f"  ! Oturum kaydedilemedi: {e}")
 
+    def giris(self, kullanici: str = "") -> None:
+        print("→ Kayıtlı SABİS oturumu deneniyor...")
+        if self._kayitli_oturum():
+            print("✓ Kayıtlı oturum geçerli (tarayıcı açılmadı).")
+            return
+        self._tarayici_ile_giris(kullanici)
         bekle()
-        print("→ Kimlik bilgileri gönderiliyor...")
-        r = self.s.post(action, data=data, timeout=30)
-        r.raise_for_status()
+        if not self._ders_sayfasi_acik_mi():
+            raise RuntimeError("Giriş tamamlanamadı (OBS 'Seçilen Dersler' sayfası açılmadı).")
+        print("✓ Giriş başarılı, oturum kaydedildi.")
 
-        # IdentityServer, response_mode=form_post ile otomatik gönderilen bir form döndürür.
-        for _ in range(3):
-            soup = BeautifulSoup(r.text, "html.parser")
-            if soup.find("input", attrs={"name": "Password"}):
-                hata = temiz(soup.select_one(".validation-summary-errors, .alert-danger, .text-danger").get_text()
-                             if soup.select_one(".validation-summary-errors, .alert-danger, .text-danger") else "")
-                raise RuntimeError(f"Giriş başarısız. Kullanıcı adı/şifre kontrol et. {hata}")
-            auto = soup.find("form")
-            if auto and auto.find("input", attrs={"name": "id_token"}) or (
-                    auto and "signin-oidc" in (auto.get("action") or "")):
-                bekle()
-                r = self.s.post(urljoin(r.url, auto["action"]), data=self._form_verisi(auto), timeout=30)
-                r.raise_for_status()
-                continue
-            break
-
-        bekle()
-        test = self.s.get(OBS + "/Ders", timeout=30)
-        if "dersDetay(" not in test.text and "Seçilen Dersler" not in test.text:
-            raise RuntimeError("Giriş tamamlanamadı (OBS'ye yönlendirilemedi).")
-        self._ders_html = test.text
-        print("✓ Giriş başarılı.")
+    def _token_al(self, html: str) -> None:
+        # Aralık 2026'dan beri OBS her POST'ta anti-forgery token istiyor (RequestVerificationToken başlığı).
+        m = re.search(r'name="__RequestVerificationToken"[^>]*value="([^"]+)"', html)
+        if m:
+            self._token = m.group(1)
 
     def get(self, path: str) -> str:
         bekle()
         r = self.s.get(urljoin(OBS, path), timeout=30)
         r.raise_for_status()
+        self._token_al(r.text)
         return r.text
 
     def sekme(self, target: str, grup_id: int) -> str:
@@ -258,7 +351,8 @@ class Sabis:
         r = self.s.post(
             urljoin(OBS, target),
             data={"dersGrupId": grup_id},
-            headers={"X-Requested-With": "XMLHttpRequest", "Referer": f"{OBS}/Ders/Grup/{grup_id}"},
+            headers={"X-Requested-With": "XMLHttpRequest", "Referer": f"{OBS}/Ders/Grup/{grup_id}",
+                     "RequestVerificationToken": self._token},
             timeout=30,
         )
         if r.status_code == 404:
@@ -580,13 +674,9 @@ def main() -> int:
 
     load_dotenv(ROOT / ".env")
     kullanici = os.getenv("SABIS_KULLANICI", "").strip()
-    sifre = os.getenv("SABIS_SIFRE", "")
-    if not kullanici or not sifre:
-        print("HATA: .env dosyasında SABIS_KULLANICI ve SABIS_SIFRE tanımlı olmalı (.env.example'a bak).")
-        return 1
 
     sabis = Sabis()
-    sabis.giris(kullanici, sifre)
+    sabis.giris(kullanici)
 
     if args.yil and args.donem:
         ders_html = sabis.get(f"/Ders/{args.yil}/{args.donem}")

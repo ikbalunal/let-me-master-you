@@ -24,13 +24,15 @@ cd let-me-master-you
 pip install -r requirements.txt
 ```
 
-Copy `.env.example` to `.env` and fill in your SABİS e-mail and password. `.env` is git-ignored, so never share it.
+You need **Google Chrome or Microsoft Edge** installed. Optionally copy `.env.example` to `.env` and write your SABİS username (it is only shown as a reminder; no password is stored).
 
 ### Usage
 
 ```bash
 python scraper/sabis_scraper.py
 ```
+
+**Login:** SABİS login has a CAPTCHA, so the scraper does not log in for you. A normal Chrome/Edge window opens; log in yourself (username, password, CAPTCHA). When OBS opens, the window closes and the scraper continues. The session is saved in `.sabis_oturum.json` (git-ignored; never share it), so later runs skip the browser while the session is valid.
 
 This creates `lectures/<CODE>-<course>.md` for each course, plus `lectures/_son_calisma.md` (what's new and upcoming deadlines). Run it **at most once a day**. It waits 2–3 seconds between requests.
 
@@ -67,13 +69,15 @@ cd let-me-master-you
 pip install -r requirements.txt
 ```
 
-`.env.example` dosyasını `.env` adıyla kopyala, SABİS mailini ve şifreni yaz. `.env` git'e gönderilmez, kimseyle paylaşma.
+Bilgisayarında **Google Chrome veya Microsoft Edge** kurulu olmalı. İstersen `.env.example` dosyasını `.env` adıyla kopyalayıp SABİS kullanıcı adını yaz (sadece hatırlatma olarak gösterilir; şifre saklanmaz).
 
 ### Kullanım
 
 ```bash
 python scraper/sabis_scraper.py
 ```
+
+**Giriş:** SABİS girişinde CAPTCHA olduğu için scraper senin yerine giriş yapmaz. Normal bir Chrome/Edge penceresi açılır; girişi kendin yap (kullanıcı adı, şifre, CAPTCHA). OBS açılınca pencere kapanır ve scraper devam eder. Oturum `.sabis_oturum.json` dosyasına kaydedilir (git'e gitmez, kimseyle paylaşma). Oturum geçerli olduğu sürece sonraki çalışmalarda tarayıcı açılmaz.
 
 Her ders için `lectures/<KOD>-<ders>.md` dosyası oluşur. Ayrıca `lectures/_son_calisma.md` dosyasında yenilikler ve yaklaşan teslimler yer alır. **Günde en fazla 1 kez** çalıştır. İstekler arasında 2-3 saniye bekler.
 

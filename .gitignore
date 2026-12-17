@@ -1,5 +1,7 @@
 # Credentials / Kimlik bilgileri
 .env
+.sabis_oturum.json
+.sabis_chrome/
 
 # Personal course notes & scraped data / Kişisel ders notları ve çekilen veriler
 lectures/

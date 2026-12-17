@@ -11,7 +11,9 @@ Her ders için tek kaynak `lectures/<KOD>-<ders-adi>.md` dosyasıdır.
 ## Dosya düzeni
 
 ```
-.env                      # SABIS_KULLANICI / SABIS_SIFRE. ASLA okuma, yazdırma, içeriğini gösterme.
+.env                      # SABIS_KULLANICI (isteğe bağlı, sadece hatırlatma). ASLA okuma, yazdırma, içeriğini gösterme.
+.sabis_oturum.json        # SABİS oturum çerezleri (scraper yazar). ASLA okuma, gösterme veya commit etme.
+.sabis_chrome/            # giriş için ayrı tarayıcı profili. Dokunma.
 scraper/sabis_scraper.py  # SABİS'ten çeker, lectures/ altını günceller
 lectures/
   _son_calisma.md         # son çalışmanın özeti: yeni duyurular, SABİS ödev teslimleri, sınav takvimi
@@ -41,8 +43,13 @@ NOTLAR bölümünün alt başlıkları:
 
 1. `lectures/_son_calisma.md` dosyasının başlığındaki tarihe bak. Bugün zaten çalıştıysa tekrar çalıştırma (ban riski, günde en fazla 1 kez), mevcut veriyle devam et. Kullanıcı yine de isterse çalıştır.
 2. Proje kökünde çalıştır: `python scraper/sabis_scraper.py`. Yaklaşık 1-2 dakika sürer, istekler arasında 2-3 saniye bekler.
-   - `.env` yoksa kullanıcıdan `.env.example` dosyasını `.env` olarak kopyalayıp doldurmasını iste. Şifreyi sohbete yazmasını isteme.
-   - "Giriş başarısız" hatası alırsan kullanıcı adı ve şifreyi kontrol etmesini söyle. Başka bir hata alırsan çıktıyı göster. SABİS'in HTML yapısı değişmiş olabilir; `scraper/sabis_scraper.py` içindeki `parse_*` fonksiyonlarını güncellemek gerekebilir.
+   - **Giriş (Aralık 2026'dan beri):** SABİS girişi Keycloak + Cloudflare CAPTCHA'lı. Scraper önce `.sabis_oturum.json`'daki kayıtlı oturumu dener. Oturum geçerliyse tarayıcı açılmaz.
+   - Oturum geçersizse normal Chrome/Edge penceresi açılır (otomasyonsuz, `.sabis_chrome/` profili) ve **girişi kullanıcı kendisi yapar**: kullanıcı adı, şifre, CAPTCHA, "Giriş". Scraper 5 dakika bekler; OBS açılınca çerezleri alıp pencereyi kapatır.
+   - Bu yüzden scraper'ı **arka planda** çalıştır (`run_in_background`) ve kullanıcıya "Açılan Chrome penceresinden giriş yap, CAPTCHA'yı onayla" de. Bitince bildirim gelir.
+   - Şifreyi asla tarayıcıya sen yazma, CAPTCHA'yı çözmeye veya atlatmaya çalışma, otomasyonu gizleyen (stealth) yöntemler ekleme.
+   - "Giriş süresi doldu" veya "Tarayıcı kapatıldı" hatasında kullanıcıya tekrar deneyip denemeyeceğini sor.
+   - `400 Bad Request` hatası: OBS POST'larda anti-forgery token istiyor (`RequestVerificationToken` başlığı, `Sabis._token_al`). Token sayfa HTML'inden alınıyor; yapı değiştiyse orayı kontrol et.
+   - Başka bir hata alırsan çıktıyı göster. SABİS'in HTML yapısı değişmiş olabilir; `scraper/sabis_scraper.py` içindeki `parse_*` fonksiyonlarını güncellemek gerekebilir.
 3. `_son_calisma.md` dosyasını oku. Yeni duyuruların her biri için ilgili ders dosyasının OTO bölümünü oku ve **NOTLAR'a yansıt**:
    - Tarih, ödev, sunum, sınav, ders iptali veya derslik değişikliği varsa `Yaklaşan işler` tablosuna ekle ya da güncelle.
    - Duyuru bir şeyi belirsiz bırakıyorsa `Bekleyen bilgiler` altına soru ekle. Örnekler: "sunum tarihleri ekte" denip ek okunamıyorsa, ödev konusu yazılmamışsa, teslim formatı belli değilse, "WhatsApp grubundan görev" deniyorsa.
@@ -91,7 +98,8 @@ Bu derslerin işleri özetlere girmez, onlar hakkında soru sorulmaz. Scraper `_
 
 ## Kurallar
 
-- `.env` dosyasını asla okuma, gösterme veya commit etme. Şifreyi asla sohbette isteme.
+- `.env` ve `.sabis_oturum.json` dosyalarını asla okuma, gösterme veya commit etme. Şifreyi asla sohbette isteme.
+- SABİS girişini (şifre, CAPTCHA) her zaman kullanıcı yapar.
 - OTO bölümünü asla elle düzenleme. NOTLAR işaretlerini (`<!-- NOTLAR:BASLA -->`, `<!-- NOTLAR:BITIR -->`) silme.
 - Scraper'ı günde en fazla 1 kez çalıştır.
 - Ek dosyalar (`dl.sabis.sakarya.edu.tr/u/...` linkleri) oturum gerektirebilir, içeriklerini okuyamayabilirsin. "Ekte" denen tarih veya konu bilgisini kullanıcıya sor.
